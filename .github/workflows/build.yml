@@ -1,0 +1,99 @@
+name: Build and Release
+
+on:
+  workflow_dispatch:
+  repository_dispatch:
+    types: [source-updated]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+
+    steps:
+      - name: Checkout private source
+        uses: actions/checkout@v4
+        with:
+          repository: HeyYunari/tgfilestream
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+          use-cache: false
+
+      - name: Run tests
+        run: |
+          zig build test \
+            -Dtarget=${{ matrix.arch }}-linux-musl \
+            -Doptimize=ReleaseSafe
+
+      - name: Build optimized binary
+        run: |
+          zig build \
+            -Dtarget=${{ matrix.arch }}-linux-musl \
+            -Dcpu=baseline \
+            -Doptimize=ReleaseFast
+      
+          strip --strip-all zig-out/bin/tgfilestream
+
+          mv zig-out/bin/tgfilestream tgfilestream-linux-${{ matrix.arch }}
+
+      - name: Verify binary
+        run: |
+          file zig-out/bin/tgfilestream
+          ls -lh zig-out/bin/tgfilestream
+
+          if readelf -l zig-out/bin/tgfilestream | grep -q INTERP; then
+            exit 1
+          fi
+
+          mv zig-out/bin/tgfilestream \
+            tgfilestream-linux-${{ matrix.arch }}
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: tgfilestream-linux-${{ matrix.arch }}
+          path: tgfilestream-linux-${{ matrix.arch }}
+          retention-days: 7
+
+  release:
+    name: Publish pre-release
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: binaries
+          merge-multiple: true
+
+      - name: Publish pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nightly
+          name: tgfilestream Nightly
+          prerelease: true
+          make_latest: false
+          files: binaries/*
+          fail_on_unmatched_files: true
